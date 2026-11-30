@@ -422,14 +422,8 @@ class block_apsolu_dashboard extends block_base {
         // Formate les données pour Mustache.
         $active = true;
         foreach ($coursetypes as $coursetypeid => $coursetype) {
-            if ($coursetypes[$coursetypeid]->count_courses === 0) {
-                // Permet de ne pas afficher un onglet "sans activité".
-                unset($coursetypes[$coursetypeid]);
-                continue;
-            }
-
-            $coursetypes[$coursetypeid]->active = $active;
             if ($coursetypeid === -1) {
+                // Traite les cours hors APSOLU.
                 $coursetypes[$coursetypeid]->courses = array_values($coursetype->courses);
             } else {
                 // Reconstruit le tableau des cours pour conserver l'ordre de tri des cours APSOLU.
@@ -472,6 +466,15 @@ class block_apsolu_dashboard extends block_base {
                 }
             }
 
+            // Recalcule le nombre de cours suite à l'application des filtres.
+            $coursetypes[$coursetypeid]->count_courses = count($coursetypes[$coursetypeid]->courses);
+            if ($coursetypes[$coursetypeid]->count_courses === 0) {
+                // Permet de ne pas afficher un onglet "sans activité".
+                unset($coursetypes[$coursetypeid]);
+                continue;
+            }
+
+            $coursetypes[$coursetypeid]->active = $active;
             $active = false;
         }
 
