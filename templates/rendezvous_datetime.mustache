@@ -44,6 +44,6 @@
 <p class="{{#soon}}mark {{/soon}}block-apsolu-activities-time-p{{^defaultsessiontime}} text-danger{{/defaultsessiontime}}">
     {{#defaultsessiontime}}<i class="icon fa fa-fw fa-calendar navicon" aria-hidden="true" tabindex="-1"></i>{{/defaultsessiontime}}
     {{^defaultsessiontime}}<i class="icon fa fa-fw fa-warning navicon" aria-hidden="true" tabindex="-1"></i>{{/defaultsessiontime}}
-
-    <time datetime="{{start}}">{{startstr}}</time> &raquo; <time datetime="{{end}}">{{endstr}}</time>
+    {{#schedulerlink}}<a href="{{schedulerlink}}"><time datetime="{{start}}">{{startstr}}</time> &raquo; <time datetime="{{end}}">{{endstr}}</time></a>{{/schedulerlink}}
+    {{^schedulerlink}}<time datetime="{{start}}">{{startstr}}</time> &raquo; <time datetime="{{end}}">{{endstr}}</time>{{/schedulerlink}}
 </p>

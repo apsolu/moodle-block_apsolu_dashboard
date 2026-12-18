@@ -107,10 +107,20 @@ class block_apsolu_dashboard extends block_base {
         [$end, $endstr] = explode('|', userdate($session->sessiontime + $session->duration, $formatdate));
 
         // Traite le lieu du rendez-vous.
-        if (empty($session->location)) {
-            $session->location = '<p>' . get_string('no_description', 'block_apsolu_dashboard') . '</p>';
-        } else if ($session->locationid != $course->locationid) {
-            $session->location = '<span class="block-apsolu-attendance-warning text-danger">' . $session->location . '</span>';
+
+        // Lieu du rendez-vous dans le module scheduler.
+        if (empty($session->slotid) == false) {
+            // Lieu associé au rendez-vous, sinon lieu associé au cours.
+            if (empty($session->location) && empty($course->locationid) == false) {
+                $courselocation = array_find_key($this->locations, fn($location) => $location->id == $course->locationid);
+                $session->location = $courselocation ?? null;
+            }
+        } else {
+            if (empty($session->location)) {
+                $session->location = '<p>' . get_string('no_description', 'block_apsolu_dashboard') . '</p>';
+            } else if ($session->locationid != $course->locationid) {
+                $session->location = '<span class="block-apsolu-attendance-warning text-danger">' . $session->location . '</span>';
+            }
         }
 
         // Traite le libellé du cours.
@@ -147,7 +157,13 @@ class block_apsolu_dashboard extends block_base {
         $session->end = $end;
         $session->endstr = $endstr;
 
-        $session->defaultsessiontime = (userdate($session->sessiontime, '%u%H:%M') === $course->numweekday . $course->starttime);
+        if (isset($session->slotid)) {
+            $session->defaultsessiontime = true;
+            $session->schedulerlink = new moodle_url('/mod/scheduler/view.php', ['id' => $session->moduleid]);
+        } else {
+            $session->defaultsessiontime =
+                (userdate($session->sessiontime, '%u%H:%M') === $course->numweekday . $course->starttime);
+        }
 
         return $session;
     }
@@ -306,7 +322,7 @@ class block_apsolu_dashboard extends block_base {
                   JOIN {role} r ON r.id = ra.roleid
              LEFT JOIN {enrol} e ON c.id = e.courseid AND e.status = 0 AND e.enrol = 'select'
                  WHERE ra.userid = :userid
-                   AND r.archetype = 'editingteacher'
+                   AND r.archetype = 'editingteacher' OR r.archetype = 'teacher'
               ORDER BY c.visible DESC, c.fullname";
         $recordset = $DB->get_recordset_sql($sql, ['userid' => $USER->id]);
 
@@ -491,12 +507,12 @@ class block_apsolu_dashboard extends block_base {
 
         $this->courses_contacts = [];
 
-        $sql = "SELECT ra.id, ctx.instanceid AS courseid, u.firstname, u.lastname, u.email
+        $sql = "SELECT ra.id, ctx.instanceid AS courseid, u.id AS teacherid, u.firstname, u.lastname, u.email
                   FROM {role_assignments} ra
                   JOIN {context} ctx ON ctx.id = ra.contextid
                   JOIN {user} u ON u.id = ra.userid
                  WHERE ctx.contextlevel = 50
-                   AND ra.roleid = 3
+                   AND ra.roleid = 3 OR ra.roleid = 4
                    AND u.deleted = 0
               ORDER BY u.lastname, u.firstname";
         $assignments = $DB->get_records_sql($sql);
@@ -508,6 +524,7 @@ class block_apsolu_dashboard extends block_base {
             }
 
             $teacher = new stdClass();
+            $teacher->id = $assignment->teacherid;
             $teacher->firstname = $assignment->firstname;
             $teacher->lastname = $assignment->lastname;
             $teacher->email = $assignment->email;
@@ -548,7 +565,7 @@ class block_apsolu_dashboard extends block_base {
         $lists = [];
         $sessions = [];
 
-        $sql = "SELECT sess.sessiontime, sess.duration, sess.courseid, sess.locationid, c.fullname, cc.name AS activity,
+        $sql = "SELECT sess.id, sess.sessiontime, sess.duration, sess.courseid, sess.locationid, c.fullname, cc.name AS activity,
                        ue.status, ue.timestart, ue.timeend, apl.name AS location
                   FROM {apsolu_attendance_sessions} sess
                   JOIN {course} c ON c.id = sess.courseid
@@ -619,6 +636,45 @@ class block_apsolu_dashboard extends block_base {
             $sessions[] = $session;
         }
         $recordset->close();
+
+        // Rendez-vous du module scheduler.
+        if (is_file($CFG->dirroot . '/mod/scheduler/lib.php')) {
+            $sql = "SELECT sapp.slotid, sapp.studentid, sslo.schedulerid, sslo.starttime AS sessiontime, sslo.duration,
+                        sslo.teacherid, sslo.appointmentlocation AS 'location',
+                        c.id AS courseid, c.fullname, cc.name AS activity, ue.status, cm.id AS moduleid
+                        FROM {scheduler_appointment} sapp
+                    JOIN {scheduler_slots} sslo ON sapp.slotid = sslo.id
+                    JOIN {scheduler} sch ON sslo.schedulerid = sch.id
+                    JOIN {course} c ON c.id = sch.course AND c.visible = 1
+                    JOIN {course_categories} cc ON cc.id = c.category
+                    JOIN {enrol} e ON c.id = e.courseid
+                    JOIN {user_enrolments} ue ON e.id = ue.enrolid AND ue.userid = sapp.studentid
+                    JOIN {course_modules} cm ON cm.course = c.id AND cm.instance = sch.id
+                    JOIN {modules} cmod ON cm.module = cmod.id AND cmod.name = 'scheduler'
+                    -- Uniquement les rendez-vous à venir ou en cours --
+                    WHERE (sslo.duration + sslo.starttime) > :currenttime AND sapp.studentid = :userid
+                ORDER BY sslo.starttime, c.fullname";
+            $params = ['userid' => $USER->id, 'currenttime' => $this->currenttime];
+
+            $recordset = $DB->get_recordset_sql($sql, $params);
+            foreach ($recordset as $session) {
+                $session->locationid = 0;
+                // Convertit la durée en secondes.
+                $session->duration = $session->duration * 60;
+                $session->endtime = $session->sessiontime + $session->duration;
+                $courseteachers = $this->courses_contacts[$session->courseid]->teachers;
+                // Enseignant en charge du rendez-vous, enseignant(s) du cours si non trouvé.
+                $sessionteacher = array_find($courseteachers, fn($teacher) => $teacher->id == $session->teacherid);
+                if (empty($sessionteacher) == false) {
+                    $session->teachers = [$sessionteacher];
+                    $session->count_teachers = 1;
+                } else {
+                    $session->teachers = $courseteachers;
+                    $session->count_teachers = $this->courses_contacts[$session->courseid]->teachers;
+                }
+                $sessions[] = $session;
+            }
+        }
 
         return $sessions;
     }
